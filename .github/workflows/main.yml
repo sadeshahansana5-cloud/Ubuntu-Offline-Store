@@ -1,0 +1,77 @@
+name: Build Media Pack
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 3 1 * *"   # monthly rebuild for security updates
+
+permissions:
+  contents: write
+
+env:
+  PACK: media-pack
+  MAX_BYTES: 524288000    # 500 MB
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read manifest
+        id: m
+        run: |
+          echo "pkgs=$(jq -r '[.apps[].package] | join(" ")' packs/${PACK}.json)" >> "$GITHUB_OUTPUT"
+          echo "date=$(date +%Y%m%d)" >> "$GITHUB_OUTPUT"
+
+      - name: Build offline repo (clean ubuntu:24.04)
+        env:
+          PKGS: ${{ steps.m.outputs.pkgs }}
+        run: |
+          mkdir -p dist
+          docker run --rm -e PKGS \
+            -v "$PWD/scripts:/scripts:ro" -v "$PWD/dist:/out" \
+            ubuntu:24.04 bash /scripts/build_pack.sh
+
+      - name: Size check (max 500 MB)
+        run: |
+          SIZE=$(du -sb dist/repo | cut -f1)
+          echo "Repo size: $(numfmt --to=iec "$SIZE") / limit $(numfmt --to=iec "$MAX_BYTES")"
+          if [ "$SIZE" -gt "$MAX_BYTES" ]; then
+            echo "::error::Pack is over the size limit. Remove an app from packs/${PACK}.json"
+            exit 1
+          fi
+
+      - name: Offline install test (no network)
+        env:
+          PKGS: ${{ steps.m.outputs.pkgs }}
+        run: |
+          docker run --rm --network none -e PKGS \
+            -v "$PWD/dist/repo:/repo:ro" -v "$PWD/scripts:/scripts:ro" \
+            ubuntu:24.04 bash -c '
+              set -e
+              /scripts/offline-install.sh /repo $PKGS
+              for p in $PKGS; do
+                dpkg -s "$p" | grep -q "Status: install ok installed" \
+                  && echo "OK: $p" || { echo "FAILED: $p"; exit 1; }
+              done
+              cvlc --version | head -n 1
+            '
+
+      - name: Package
+        run: |
+          NAME="${PACK}-ubuntu24.04-amd64"
+          tar -C dist -cf - repo | zstd -T0 -19 -o "${NAME}.tar.zst"
+          sha256sum "${NAME}.tar.zst" > "${NAME}.tar.zst.sha256"
+          cp "packs/${PACK}.json" .
+          ls -lh "${NAME}"*
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.PACK }}-${{ steps.m.outputs.date }}
+          name: Media Pack ${{ steps.m.outputs.date }}
+          files: |
+            ${{ env.PACK }}-ubuntu24.04-amd64.tar.zst
+            ${{ env.PACK }}-ubuntu24.04-amd64.tar.zst.sha256
+            ${{ env.PACK }}.json
