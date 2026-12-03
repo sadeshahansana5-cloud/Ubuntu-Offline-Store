@@ -50,7 +50,7 @@ jobs:
             -v "$PWD/dist/repo:/repo:ro" -v "$PWD/scripts:/scripts:ro" \
             ubuntu:24.04 bash -c '
               set -e
-              /scripts/offline-install.sh /repo $PKGS
+              bash /scripts/offline-install.sh /repo $PKGS
               for p in $PKGS; do
                 dpkg -s "$p" | grep -q "Status: install ok installed" \
                   && echo "OK: $p" || { echo "FAILED: $p"; exit 1; }
