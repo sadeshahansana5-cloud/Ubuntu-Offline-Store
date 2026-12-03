@@ -1,0 +1,38 @@
+{
+  "id": "media-pack",
+  "name": "Media Pack",
+  "target": { "os": "Ubuntu 24.04 LTS", "arch": "amd64" },
+  "max_size_mb": 500,
+  "apps": [
+    {
+      "package": "vlc",
+      "name": "VLC Media Player",
+      "category": "Video",
+      "description": "Plays almost any video and audio format (MP4, MKV, AVI, MOV, WebM, FLV, DVD...)"
+    },
+    {
+      "package": "audacious",
+      "name": "Audacious",
+      "category": "Audio",
+      "description": "Lightweight, fast music player"
+    },
+    {
+      "package": "audacity",
+      "name": "Audacity",
+      "category": "Audio",
+      "description": "Popular audio recorder and editor"
+    },
+    {
+      "package": "eog",
+      "name": "Eye of GNOME",
+      "category": "Images",
+      "description": "Simple image viewer (JPG, PNG, GIF, WebP, SVG...)"
+    },
+    {
+      "package": "evince",
+      "name": "Evince",
+      "category": "Documents",
+      "description": "PDF and document viewer"
+    }
+  ]
+}

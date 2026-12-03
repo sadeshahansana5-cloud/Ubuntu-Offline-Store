@@ -1,0 +1,178 @@
+name: Build Ubuntu Offline Store AppImages
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 3 1 * *"
+
+permissions:
+  contents: write
+
+env:
+  PACK: media-pack
+  MAX_BYTES: 524288000
+
+jobs:
+  build:
+    name: Build ${{ matrix.name }} Electron AppImage
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: AMD64
+            runner: ubuntu-24.04
+            deb_arch: amd64
+            electron_script: package:x64
+          - name: ARM64
+            runner: ubuntu-24.04-arm
+            deb_arch: arm64
+            electron_script: package:arm64
+    runs-on: ${{ matrix.runner }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: desktop-ui/package-lock.json
+
+      - name: Read package list and release date
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "pkgs=$(jq -r '[.apps[].package] | join(" ")' "packs/${PACK}.json")" >> "$GITHUB_OUTPUT"
+          echo "date=$(date -u +%Y%m%d-%H%M%S)" >> "$GITHUB_OUTPUT"
+
+      - name: Confirm runner architecture
+        shell: bash
+        run: |
+          set -euo pipefail
+          HOST_ARCH="$(dpkg --print-architecture)"
+          test "$HOST_ARCH" = "${{ matrix.deb_arch }}" || {
+            echo "Expected ${{ matrix.deb_arch }}, got $HOST_ARCH"
+            exit 1
+          }
+
+      - name: Build native Ubuntu 24.04 offline repository
+        env:
+          PKGS: ${{ steps.meta.outputs.pkgs }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          docker run --rm -e PKGS \
+            -v "$PWD/scripts:/scripts:ro" -v "$PWD/dist:/out" \
+            ubuntu:24.04 bash /scripts/build_pack.sh
+
+      - name: Check offline repository size
+        shell: bash
+        run: |
+          set -euo pipefail
+          SIZE=$(du -sb dist/repo | cut -f1)
+          echo "${{ matrix.deb_arch }} repository: $(numfmt --to=iec "$SIZE")"
+          if [ "$SIZE" -gt "$MAX_BYTES" ]; then
+            echo "::error::Offline repository exceeds the 500 MB limit."
+            exit 1
+          fi
+
+      - name: Test package installation with networking disabled
+        env:
+          PKGS: ${{ steps.meta.outputs.pkgs }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --rm --network none -e PKGS \
+            -v "$PWD/dist/repo:/repo:ro" -v "$PWD/scripts:/scripts:ro" \
+            ubuntu:24.04 bash -c '
+              set -euo pipefail
+              bash /scripts/offline-install.sh /repo $PKGS
+              for p in $PKGS; do
+                dpkg -s "$p" | grep -q "Status: install ok installed"
+                echo "OK: $p"
+              done
+            '
+
+      - name: Install Node dependencies and build AppImage
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y xvfb
+          cd desktop-ui
+          npm ci --no-audit --no-fund
+          npm run build
+          npm run "${{ matrix.electron_script }}"
+          mapfile -t BUILDS < <(find release -maxdepth 1 -type f -name '*.AppImage' -print)
+          test "${#BUILDS[@]}" -eq 1
+          OUTPUT="../Ubuntu-Offline-Store-ubuntu24.04-${{ matrix.deb_arch }}.AppImage"
+          cp "${BUILDS[0]}" "$OUTPUT"
+          chmod +x "$OUTPUT"
+          cd ..
+          sha256sum "Ubuntu-Offline-Store-ubuntu24.04-${{ matrix.deb_arch }}.AppImage" > "Ubuntu-Offline-Store-ubuntu24.04-${{ matrix.deb_arch }}.AppImage.sha256"
+          ls -lh "Ubuntu-Offline-Store-ubuntu24.04-${{ matrix.deb_arch }}.AppImage"*
+
+      - name: Smoke-test AppImage window under Xvfb
+        shell: bash
+        run: |
+          set +e
+          timeout 12s xvfb-run -a \
+            ./Ubuntu-Offline-Store-ubuntu24.04-${{ matrix.deb_arch }}.AppImage --appimage-extract-and-run \
+            > /tmp/ubuntu-offline-store-smoke.log 2>&1
+          STATUS=$?
+          set -e
+          cat /tmp/ubuntu-offline-store-smoke.log
+          if [ "$STATUS" -ne 124 ] && [ "$STATUS" -ne 0 ]; then
+            echo "::error::AppImage failed to launch (exit $STATUS)"
+            exit 1
+          fi
+
+      - name: Upload architecture artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ubuntu-offline-store-${{ matrix.deb_arch }}
+          path: |
+            Ubuntu-Offline-Store-ubuntu24.04-${{ matrix.deb_arch }}.AppImage
+            Ubuntu-Offline-Store-ubuntu24.04-${{ matrix.deb_arch }}.AppImage.sha256
+          if-no-files-found: error
+
+  release:
+    name: Publish combined GitHub Release
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download AMD64 artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ubuntu-offline-store-amd64
+          path: release
+
+      - name: Download ARM64 artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ubuntu-offline-store-arm64
+          path: release
+
+      - name: Set release date
+        id: meta
+        run: echo "date=$(date -u +%Y%m%d-%H%M%S)" >> "$GITHUB_OUTPUT"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.PACK }}-${{ steps.meta.outputs.date }}
+          name: Ubuntu Offline Store - ${{ steps.meta.outputs.date }}
+          generate_release_notes: true
+          files: |
+            release/Ubuntu-Offline-Store-ubuntu24.04-amd64.AppImage
+            release/Ubuntu-Offline-Store-ubuntu24.04-amd64.AppImage.sha256
+            release/Ubuntu-Offline-Store-ubuntu24.04-arm64.AppImage
+            release/Ubuntu-Offline-Store-ubuntu24.04-arm64.AppImage.sha256
+            packs/${{ env.PACK }}.json

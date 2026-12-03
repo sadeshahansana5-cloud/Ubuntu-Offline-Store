@@ -1,0 +1,67 @@
+{
+  "name": "ubuntu-offline-store-desktop",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Ubuntu Offline Store desktop application",
+  "main": "electron/main.cjs",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1",
+    "build": "vite build",
+    "electron:dev": "VITE_DEV_SERVER_URL=http://127.0.0.1:5173 electron .",
+    "package:arm64": "electron-builder --linux AppImage --arm64",
+    "package:x64": "electron-builder --linux AppImage --x64"
+  },
+  "dependencies": {
+    "@tailwindcss/vite": "4.3.5",
+    "framer-motion": "14.14.0",
+    "lucide-react": "0.575.0",
+    "react": "19.2.0",
+    "react-dom": "19.2.0",
+    "tailwindcss": "4.3.5",
+    "tw-animate-css": "1.3.4"
+  },
+  "devDependencies": {
+    "@types/react": "19.2.0",
+    "@types/react-dom": "19.2.0",
+    "@vitejs/plugin-react": "5.2.0",
+    "electron": "45.6.1",
+    "electron-builder": "26.18.0",
+    "typescript": "5.8.3",
+    "vite": "8.1.7"
+  },
+  "build": {
+    "appId": "org.ubuntuoffline.store",
+    "productName": "Ubuntu Offline Store",
+    "asar": true,
+    "files": [
+      "dist/**/*",
+      "electron/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "../dist/repo",
+        "to": "offline-store/repo"
+      },
+      {
+        "from": "../scripts/offline-install.sh",
+        "to": "offline-store/offline-install.sh"
+      },
+      {
+        "from": "../packs/media-pack.json",
+        "to": "offline-store/catalog.json"
+      }
+    ],
+    "directories": {
+      "output": "release"
+    },
+    "linux": {
+      "target": [
+        "AppImage"
+      ],
+      "category": "Utility",
+      "icon": "../packaging/ubuntu-offline-store-512.png",
+      "artifactName": "Ubuntu-Offline-Store-ubuntu24.04-${arch}.AppImage"
+    }
+  }
+}
