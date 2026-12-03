@@ -1,0 +1,129 @@
+name: Build Ubuntu Offline Store AppImage
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 3 1 * *"
+
+permissions:
+  contents: write
+
+env:
+  PACK: media-pack
+  MAX_BYTES: 524288000
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read manifest
+        id: m
+        run: |
+          echo "pkgs=$(jq -r '[.apps[].package] | join(" ")' packs/${PACK}.json)" >> "$GITHUB_OUTPUT"
+          echo "date=$(date +%Y%m%d-%H%M%S)" >> "$GITHUB_OUTPUT"
+
+      - name: Build offline repository in clean Ubuntu 24.04
+        env:
+          PKGS: ${{ steps.m.outputs.pkgs }}
+        run: |
+          mkdir -p dist
+          docker run --rm -e PKGS \
+            -v "$PWD/scripts:/scripts:ro" -v "$PWD/dist:/out" \
+            ubuntu:24.04 bash /scripts/build_pack.sh
+
+      - name: Check offline repository size
+        run: |
+          SIZE=$(du -sb dist/repo | cut -f1)
+          echo "Repository size: $(numfmt --to=iec "$SIZE")"
+          if [ "$SIZE" -gt "$MAX_BYTES" ]; then
+            echo "::error::Offline repository exceeds 500 MB."
+            exit 1
+          fi
+
+      - name: Test installation without network
+        env:
+          PKGS: ${{ steps.m.outputs.pkgs }}
+        run: |
+          docker run --rm --network none -e PKGS \
+            -v "$PWD/dist/repo:/repo:ro" -v "$PWD/scripts:/scripts:ro" \
+            ubuntu:24.04 bash -c '
+              set -e
+              bash /scripts/offline-install.sh /repo $PKGS
+              for p in $PKGS; do
+                dpkg -s "$p" | grep -q "Status: install ok installed"
+                echo "OK: $p"
+              done
+              cvlc --version | head -n 1
+            '
+
+      - name: Install AppImage build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-tk xvfb wget file
+
+      - name: Build desktop application
+        run: |
+          python3 -m pip install --user --break-system-packages pyinstaller
+          python3 -m PyInstaller --noconfirm --clean --windowed \
+            --name UbuntuOfflineStore app/main.py
+          mkdir -p AppDir/usr/bin AppDir/usr/share/ubuntu-offline-store
+          cp -a dist/UbuntuOfflineStore/. AppDir/usr/bin/
+          cp packs/${PACK}.json AppDir/usr/share/ubuntu-offline-store/catalog.json
+          cp scripts/offline-install.sh AppDir/usr/share/ubuntu-offline-store/
+          cp -a dist/repo AppDir/usr/share/ubuntu-offline-store/repo
+          chmod +x AppDir/usr/share/ubuntu-offline-store/offline-install.sh
+
+      - name: Create AppImage metadata
+        run: |
+          mkdir -p AppDir/usr/share/applications AppDir/usr/share/icons/hicolor/scalable/apps
+          cp packaging/ubuntu-offline-store.desktop AppDir/
+          cp packaging/ubuntu-offline-store.desktop AppDir/usr/share/applications/
+          cp packaging/ubuntu-offline-store.svg AppDir/usr/share/icons/hicolor/scalable/apps/ubuntu-offline-store.svg
+          cp packaging/ubuntu-offline-store.svg AppDir/ubuntu-offline-store.svg
+          cat > AppDir/AppRun <<'EOF'
+          #!/bin/sh
+          HERE="$(dirname "$(readlink -f "$0")")"
+          export APPDIR="$HERE"
+          exec "$HERE/usr/bin/UbuntuOfflineStore" "$@"
+          EOF
+          chmod +x AppDir/AppRun
+
+      - name: Download appimagetool
+        run: |
+          wget -q https://github.com/AppImage/AppImageKit/releases/download/continuous/appimagetool-x86_64.AppImage \
+            -O appimagetool
+          chmod +x appimagetool
+
+      - name: Build single-file AppImage
+        run: |
+          ARCH=x86_64 ./appimagetool --appimage-extract-and-run AppDir \
+            "Ubuntu-Offline-Store-ubuntu24.04-amd64.AppImage"
+          chmod +x Ubuntu-Offline-Store-ubuntu24.04-amd64.AppImage
+          sha256sum Ubuntu-Offline-Store-ubuntu24.04-amd64.AppImage \
+            > Ubuntu-Offline-Store-ubuntu24.04-amd64.AppImage.sha256
+
+      - name: Smoke-test AppImage UI
+        continue-on-error: false
+        run: |
+          set +e
+          timeout 8s xvfb-run -a \
+            ./Ubuntu-Offline-Store-ubuntu24.04-amd64.AppImage --appimage-extract-and-run
+          STATUS=$?
+          set -e
+          if [ "$STATUS" -ne 124 ] && [ "$STATUS" -ne 0 ]; then
+            echo "::error::AppImage failed to start (exit $STATUS)"
+            exit 1
+          fi
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.PACK }}-${{ steps.m.outputs.date }}
+          name: Ubuntu Offline Store - ${{ steps.m.outputs.date }}
+          generate_release_notes: true
+          files: |
+            Ubuntu-Offline-Store-ubuntu24.04-amd64.AppImage
+            Ubuntu-Offline-Store-ubuntu24.04-amd64.AppImage.sha256
+            packs/${{ env.PACK }}.json
