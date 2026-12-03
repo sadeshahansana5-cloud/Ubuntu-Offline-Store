@@ -1,4 +1,4 @@
-name: Build Ubuntu Offline Store AppImages
+name: Build Offline Store AppImages MULTI
 
 on:
   workflow_dispatch:
