@@ -1,0 +1,82 @@
+name: Build Installer (.deb)
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 3 1 * *"   # monthly rebuild for security updates
+
+permissions:
+  contents: write
+
+env:
+  PACK: media-pack
+  MAX_BYTES: 524288000    # 500 MB
+  DEB: offline-store-ubuntu24.04-amd64.deb
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read manifest
+        id: m
+        run: |
+          echo "pkgs=$(jq -r '[.apps[].package] | join(" ")' packs/${PACK}.json)" >> "$GITHUB_OUTPUT"
+          echo "date=$(date +%Y%m%d)" >> "$GITHUB_OUTPUT"
+
+      - name: Build offline repo (clean ubuntu:24.04)
+        env:
+          PKGS: ${{ steps.m.outputs.pkgs }}
+        run: |
+          mkdir -p dist
+          docker run --rm -e PKGS \
+            -v "$PWD/scripts:/scripts:ro" -v "$PWD/dist:/out" \
+            ubuntu:24.04 bash /scripts/build_pack.sh
+
+      - name: Size check (max 500 MB)
+        run: |
+          SIZE=$(du -sb dist/repo | cut -f1)
+          echo "Repo size: $(numfmt --to=iec "$SIZE") / limit $(numfmt --to=iec "$MAX_BYTES")"
+          if [ "$SIZE" -gt "$MAX_BYTES" ]; then
+            echo "::error::Pack is over the size limit. Remove an app from packs/${PACK}.json"
+            exit 1
+          fi
+
+      - name: Build .deb installer
+        run: |
+          VERSION="1.${{ steps.m.outputs.date }}"
+          bash scripts/build_deb.sh dist/repo "packs/${PACK}.json" "$VERSION" "$DEB"
+          sha256sum "$DEB" > "$DEB.sha256"
+
+      - name: Test installer (install .deb, then install apps with no network)
+        env:
+          PKGS: ${{ steps.m.outputs.pkgs }}
+        run: |
+          docker run -d --name t ubuntu:24.04 sleep infinity
+          docker cp "$DEB" t:/tmp/app.deb
+          docker exec t bash -c "apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y /tmp/app.deb"
+          docker network disconnect bridge t
+          docker exec -i -e PKGS t bash -s <<'EOF'
+          set -e
+          python3 -c "import gi; gi.require_version('Gtk','4.0'); gi.require_version('Adw','1'); from gi.repository import Gtk, Adw; print('GTK4 + libadwaita OK')"
+          python3 -m py_compile /opt/offline-store/offline-store.py
+          bash /opt/offline-store/offline-install.sh /opt/offline-store/packs/media-pack/repo $PKGS
+          for p in $PKGS; do
+            dpkg -s "$p" | grep -q "Status: install ok installed" \
+              && echo "OK: $p" || { echo "FAILED: $p"; exit 1; }
+          done
+          cvlc --version | head -n 1
+          EOF
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: installer-${{ steps.m.outputs.date }}
+          name: Offline Store ${{ steps.m.outputs.date }}
+          body: |
+            Download `offline-store-ubuntu24.04-amd64.deb`, double-click it, press Install, then open **Offline Store** from the app menu.
+            Ubuntu 24.04 LTS, amd64 (Intel and AMD).
+          files: |
+            ${{ env.DEB }}
+            ${{ env.DEB }}.sha256
